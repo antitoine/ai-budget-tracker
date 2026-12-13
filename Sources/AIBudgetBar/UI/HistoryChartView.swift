@@ -38,7 +38,6 @@ public struct HistoryChartView: View {
                             legendDot(color: service.brandColor, label: service.displayName)
                         }
                     }
-                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
 
@@ -108,6 +107,8 @@ public struct HistoryChartView: View {
             Text(label)
                 .font(.system(size: 9))
                 .foregroundColor(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
     }
 }

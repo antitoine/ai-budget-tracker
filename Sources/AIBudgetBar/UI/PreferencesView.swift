@@ -124,11 +124,11 @@ public struct PreferencesView: View {
             HStack {
                 Image(systemName: AIService.cursor.iconName)
                     .foregroundColor(AIService.cursor.brandColor)
-                Text("Cursor")
+                Text(AIService.cursor.displayName)
                     .font(.headline)
                 Spacer()
                 Picker("", selection: enterpriseBinding(for: .cursor)) {
-                    Text("🏢 Enterprise").tag(true)
+                    Text("⚡ API").tag(true)
                     Text("👤 Plan (Quotas)").tag(false)
                 }
                 .pickerStyle(SegmentedPickerStyle())
@@ -155,7 +155,7 @@ public struct PreferencesView: View {
             SecureField("Paste your WorkosCursorSessionToken", text: $config.cursorSessionToken)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
 
-            Text("✓ Automatic synchronization via Cursor CSV export (Team #\(config.cursorTeamId)).")
+            Text("✓ Automatic synchronization via \(AIService.cursor.displayName) CSV export (Team #\(config.cursorTeamId)).")
                 .font(.system(size: 10))
                 .foregroundColor(.green)
         }
@@ -172,7 +172,7 @@ public struct PreferencesView: View {
                     .font(.headline)
                 Spacer()
                 Picker("", selection: enterpriseBinding(for: .claude)) {
-                    Text("🏢 Enterprise").tag(true)
+                    Text("⚡ API").tag(true)
                     Text("👤 Plan (Quotas)").tag(false)
                 }
                 .pickerStyle(SegmentedPickerStyle())
@@ -233,7 +233,7 @@ public struct PreferencesView: View {
                     .font(.headline)
                 Spacer()
                 Picker("", selection: enterpriseBinding(for: .antigravity)) {
-                    Text("🏢 Enterprise").tag(true)
+                    Text("⚡ API").tag(true)
                     Text("👤 Plan (Quotas)").tag(false)
                 }
                 .pickerStyle(SegmentedPickerStyle())
@@ -257,7 +257,7 @@ public struct PreferencesView: View {
                 .font(.caption)
 
             Text(config.isEnterprise(service: .antigravity)
-                 ? "✓ Enterprise Mode: estimated cost included in global budget."
+                 ? "✓ API Mode: estimated cost included in global budget."
                  : "✓ Personal Plan Mode: displays only remaining quota % on a rolling window (no monthly cycle or $ amount).")
                 .font(.system(size: 10))
                 .foregroundColor(.green)
@@ -274,7 +274,7 @@ public struct PreferencesView: View {
                     .foregroundColor(AIService.codex.brandColor)
                 Spacer()
                 Picker("", selection: enterpriseBinding(for: .codex)) {
-                    Text("🏢 Enterprise").tag(true)
+                    Text("⚡ API").tag(true)
                     Text("👤 Plan (Quotas)").tag(false)
                 }
                 .pickerStyle(SegmentedPickerStyle())
@@ -334,7 +334,7 @@ public struct PreferencesView: View {
             // Global Enterprise Monthly Budget (Free-form text field)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Global Monthly Enterprise Budget (custom field):")
+                    Text("Global Monthly API Budget (custom field):")
                         .font(.subheadline)
                         .fontWeight(.bold)
                     Spacer()
@@ -345,7 +345,7 @@ public struct PreferencesView: View {
                     Text(config.currency)
                         .font(.caption)
                 }
-                Text("Global budget allocated by your company (in addition to per-tool max limits). Only tools marked \"🏢 Enterprise\" are counted in this total.")
+                Text("Global monthly budget (in addition to per-tool max limits). Only tools marked \"⚡ API\" are counted in this total.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -353,12 +353,12 @@ public struct PreferencesView: View {
             Divider()
 
             // Per-Service Maximum Limits (only for Enterprise services)
-            Text("Maximum limits per tool (🏢 Enterprise — custom fields):")
+            Text("Maximum limits per tool (⚡ API — custom fields):")
                 .font(.subheadline)
                 .fontWeight(.bold)
 
             if config.isEnabled(service: .cursor) && config.isEnterprise(service: .cursor) {
-                freeBudgetRow(service: .cursor, title: "Cursor — Max limit (Resets on \(config.cursorBillingResetDay)):", binding: Binding(
+                freeBudgetRow(service: .cursor, title: "\(AIService.cursor.displayName) — Max limit (Resets on \(config.cursorBillingResetDay)):", binding: Binding(
                     get: { config.serviceBudgets[AIService.cursor.rawValue] ?? 2000.0 },
                     set: { config.serviceBudgets[AIService.cursor.rawValue] = $0 }
                 ))

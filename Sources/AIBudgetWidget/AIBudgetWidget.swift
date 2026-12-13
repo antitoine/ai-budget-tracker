@@ -119,13 +119,12 @@ struct BudgetTimelineProvider: TimelineProvider {
             statusText: "Gemini: 96% (7d) / 97% (5h)",
             isConfigured: true,
             isQuotaMode: true,
-            quotaPrimaryText: "Gemini 97% • Argon 71%",
+            quotaPrimaryText: "Gemini: 97% (5h) • 96% (7d)",
             quotaSecondaryText: "Claude/GPT: 0% (5h) • 49% (7d)",
-            quotaPercent: 29.0,
+            quotaPercent: 4.0,
             quotaGroups: [
                 QuotaGroup(name: "Gemini", weeklyRemaining: 96, weeklyResetText: "6d 17h", fiveHourRemaining: 97, fiveHourResetText: "3h 19m"),
-                QuotaGroup(name: "Claude & GPT", weeklyRemaining: 49, weeklyResetText: "6d 22h", fiveHourRemaining: 0, fiveHourResetText: "3h 55m"),
-                QuotaGroup(name: "Gemini 4 Argon", weeklyRemaining: 71, weeklyResetText: "6d 17h")
+                QuotaGroup(name: "Claude & GPT", weeklyRemaining: 49, weeklyResetText: "6d 22h", fiveHourRemaining: 0, fiveHourResetText: "3h 55m")
             ]
         )
 
@@ -327,7 +326,7 @@ struct MediumBudgetWidgetView: View {
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(.primary)
                                     .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                    .minimumScaleFactor(0.75)
 
                                 Spacer(minLength: 4)
 
@@ -336,17 +335,19 @@ struct MediumBudgetWidgetView: View {
                                         .font(.system(size: 9, weight: .bold, design: .rounded))
                                         .foregroundColor(s.isOverBudget ? .red : (s.isWarning ? .orange : s.service.brandColor))
                                         .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
+                                        .minimumScaleFactor(0.7)
                                 } else {
                                     Text(String(format: "%.2f %@", s.cost, currency))
                                         .font(.system(size: 11, weight: .bold, design: .rounded))
                                         .foregroundColor(s.isOverBudget ? .red : .primary)
                                         .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
 
                                     Text("/ \(String(format: "%.0f", s.budgetLimit))")
                                         .font(.system(size: 9))
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
 
                                 Image(systemName: "arrow.up.right")
@@ -492,7 +493,7 @@ struct LargeBudgetWidgetView: View {
                                             .font(.system(size: 12, weight: .semibold))
                                             .foregroundColor(.primary)
                                             .lineLimit(1)
-                                            .fixedSize(horizontal: true, vertical: false)
+                                            .minimumScaleFactor(0.8)
 
                                         if let badge = s.orgBadge {
                                             let badgeColor: Color = s.isQuotaMode ? .purple : .green
@@ -642,7 +643,7 @@ struct AIBudgetWidget: Widget {
             AIBudgetWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("AI Budget Tracker")
-        .description("Track your Cursor, Antigravity, Claude, and Codex spend and quotas.")
+        .description("Track your Grok Build (Cursor), Antigravity, Claude, and Codex spend and quotas.")
         .supportedFamilies([.systemMedium, .systemLarge])
     }
 }

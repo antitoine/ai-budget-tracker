@@ -43,7 +43,7 @@ public struct ServiceRowView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(.primary)
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .minimumScaleFactor(0.8)
 
                         if let badge = usage.orgBadge {
                             let badgeColor: Color = usage.isQuotaMode ? .purple : .green
@@ -96,6 +96,7 @@ public struct ServiceRowView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
+                    .layoutPriority(1)
                 }
 
                 Image(systemName: "arrow.up.right.square")

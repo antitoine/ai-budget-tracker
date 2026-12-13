@@ -5,7 +5,7 @@ let args = CommandLine.arguments
 
 if args.contains("--help") || args.contains("-h") {
     print("""
-    AI Budget Bar - Cursor, Antigravity, Claude, and Codex budget tracking on macOS
+    AI Budget Bar - Grok Build (Cursor), Antigravity, Claude, and Codex budget tracking on macOS
 
     Usage:
       AIBudgetBar             Launch the application and display the widget
@@ -39,11 +39,11 @@ _ = MainActor.assumeIsolated {
                 if s.isQuotaMode {
                     let qStr = s.quotaPrimaryText ?? "Quotas"
                     let qLim = s.quotaSecondaryText ?? "Personal Plan"
-                    print("• \(s.service.displayName.padding(toLength: 12, withPad: " ", startingAt: 0)) : \(qStr.padding(toLength: 10, withPad: " ", startingAt: 0)) (\(qLim)) - \(s.statusText)")
+                    print("• \(s.service.displayName.padding(toLength: 20, withPad: " ", startingAt: 0)) : \(qStr.padding(toLength: 10, withPad: " ", startingAt: 0)) (\(qLim)) - \(s.statusText)")
                 } else {
                     let limitStr = String(format: "%.2f %@", s.budgetLimit, cfg.currency)
                     let costStr = String(format: "%.2f %@", s.cost, cfg.currency)
-                    print("• \(s.service.displayName.padding(toLength: 12, withPad: " ", startingAt: 0)) : \(costStr.padding(toLength: 10, withPad: " ", startingAt: 0)) (Max: \(limitStr)) - \(s.statusText)")
+                    print("• \(s.service.displayName.padding(toLength: 20, withPad: " ", startingAt: 0)) : \(costStr.padding(toLength: 10, withPad: " ", startingAt: 0)) (Max: \(limitStr)) - \(s.statusText)")
                 }
             }
             print("===============================================\n")

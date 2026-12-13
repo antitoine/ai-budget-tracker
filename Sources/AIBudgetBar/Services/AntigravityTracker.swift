@@ -30,7 +30,8 @@ public final class AntigravityTracker {
                                      statusText: "Disabled", isConfigured: false)
         }
         // 1. Always try to fetch live real quotas from the running Antigravity language_server
-        let liveGroups = await fetchLiveQuotaGroups() ?? Self.loadCachedQuotaGroups() ?? []
+        let liveGroups = (await fetchLiveQuotaGroups() ?? Self.loadCachedQuotaGroups() ?? [])
+            .filter { !$0.name.lowercased().contains("argon") }
         if !liveGroups.isEmpty {
             Self.saveCachedQuotaGroups(liveGroups)
         }
@@ -139,22 +140,7 @@ public final class AntigravityTracker {
 
         // If we have real live quota groups from Antigravity language_server, use them!
         if !liveGroups.isEmpty && !isEnt {
-            let geminiGroup = liveGroups.first { $0.name.lowercased().contains("gemini") && !$0.name.lowercased().contains("argon") }
-            let claudeGroup = liveGroups.first { $0.name.lowercased().contains("claude") }
-            let argonGroup = liveGroups.first { $0.name.lowercased().contains("argon") }
-
-            let gemPct = Int((geminiGroup?.fiveHourRemaining ?? geminiGroup?.weeklyRemaining ?? 100.0).rounded())
-            let argPct = Int((argonGroup?.weeklyRemaining ?? 100.0).rounded())
-            let claude5h = Int((claudeGroup?.fiveHourRemaining ?? 0.0).rounded())
-            let claude7d = Int((claudeGroup?.weeklyRemaining ?? 0.0).rounded())
-
-            let primaryText = "Gemini \(gemPct)% • Argon \(argPct)%"
-            let secondaryText = "Claude/GPT: \(claude5h)% (5h) • \(claude7d)% (7d)"
-            let status = "Gemini: \(Int((geminiGroup?.weeklyRemaining ?? 100).rounded()))% (7d) / \(gemPct)% (5h) • Argon: \(argPct)%"
-
-            // Main progress bar shows Gemini / Argon remaining percentage
-            let mainRemaining = Double(min(gemPct, argPct))
-            let usedPct = max(0.0, min(100.0, 100.0 - mainRemaining))
+            let summary = Self.summarizeQuotaGroups(liveGroups)
 
             return AntigravityResult(
                 cost: 0.0,
@@ -162,12 +148,12 @@ public final class AntigravityTracker {
                 outputTokens: totalOutput,
                 cacheReadTokens: totalCache,
                 conversationCount: activeConversations,
-                rollingQuotaUsedPercent: usedPct,
+                rollingQuotaUsedPercent: summary.usedPercent,
                 quotaGroups: liveGroups,
-                quotaPrimaryText: primaryText,
-                quotaSecondaryText: secondaryText,
+                quotaPrimaryText: summary.primaryText,
+                quotaSecondaryText: summary.secondaryText,
                 dailyCosts: [:],
-                statusText: status,
+                statusText: summary.statusText,
                 isConfigured: true
             )
         }
@@ -220,7 +206,7 @@ public final class AntigravityTracker {
                 guard let httpResp = response as? HTTPURLResponse, httpResp.statusCode == 200 else {
                     continue
                 }
-                if let groups = parseQuotaSummaryJSON(data) {
+                if let groups = Self.parseQuotaSummaryJSON(data) {
                     return groups
                 }
             } catch {
@@ -266,7 +252,37 @@ public final class AntigravityTracker {
         return nil
     }
 
-    private func parseQuotaSummaryJSON(_ data: Data) -> [QuotaGroup]? {
+    static func summarizeQuotaGroups(_ groups: [QuotaGroup]) -> (primaryText: String, secondaryText: String, statusText: String, usedPercent: Double) {
+        let filtered = groups.filter { !$0.name.lowercased().contains("argon") }
+        let geminiGroup = filtered.first { $0.name.lowercased().contains("gemini") }
+        let claudeGroup = filtered.first { $0.name.lowercased().contains("claude") }
+
+        let gem5h = Int((geminiGroup?.fiveHourRemaining ?? geminiGroup?.weeklyRemaining ?? 100.0).rounded())
+        let gem7d = Int((geminiGroup?.weeklyRemaining ?? geminiGroup?.fiveHourRemaining ?? 100.0).rounded())
+        let claude5h = Int((claudeGroup?.fiveHourRemaining ?? claudeGroup?.weeklyRemaining ?? 0.0).rounded())
+        let claude7d = Int((claudeGroup?.weeklyRemaining ?? claudeGroup?.fiveHourRemaining ?? 0.0).rounded())
+
+        let primaryText = "Gemini: \(gem5h)% (5h) • \(gem7d)% (7d)"
+        let secondaryText = "Claude/GPT: \(claude5h)% (5h) • \(claude7d)% (7d)"
+        let statusText: String
+        if claudeGroup != nil {
+            statusText = "Gemini: \(gem7d)% (7d) / \(gem5h)% (5h) • Claude/GPT: \(claude7d)% (7d) / \(claude5h)% (5h)"
+        } else {
+            statusText = "Gemini: \(gem7d)% (7d) / \(gem5h)% (5h)"
+        }
+
+        let mainRemaining: Double
+        if geminiGroup != nil {
+            mainRemaining = Double(min(gem5h, gem7d))
+        } else {
+            let allRemaining = filtered.flatMap { [$0.fiveHourRemaining, $0.weeklyRemaining] }.compactMap { $0 }
+            mainRemaining = allRemaining.min() ?? 100.0
+        }
+        let usedPercent = max(0.0, min(100.0, 100.0 - mainRemaining))
+        return (primaryText, secondaryText, statusText, usedPercent)
+    }
+
+    static func parseQuotaSummaryJSON(_ data: Data) -> [QuotaGroup]? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let response = root["response"] as? [String: Any],
               let rawGroups = response["groups"] as? [[String: Any]] else {
@@ -276,6 +292,9 @@ public final class AntigravityTracker {
         var result: [QuotaGroup] = []
         for g in rawGroups {
             let rawName = (g["displayName"] as? String) ?? "Models"
+            if rawName.lowercased().contains("argon") {
+                continue
+            }
             let cleanName: String
             if rawName.lowercased().contains("gemini models") {
                 cleanName = "Gemini"
@@ -319,7 +338,7 @@ public final class AntigravityTracker {
         return result.isEmpty ? nil : result
     }
 
-    private func formatResetTime(_ isoString: String?) -> String? {
+    private static func formatResetTime(_ isoString: String?) -> String? {
         guard let isoString = isoString else { return nil }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -369,8 +388,11 @@ public final class AntigravityTracker {
     }
 
     private static func loadCachedQuotaGroups() -> [QuotaGroup]? {
-        guard let data = try? Data(contentsOf: quotaCacheURL) else { return nil }
-        return try? JSONDecoder().decode([QuotaGroup].self, from: data)
+        guard let data = try? Data(contentsOf: quotaCacheURL),
+              let groups = try? JSONDecoder().decode([QuotaGroup].self, from: data) else {
+            return nil
+        }
+        return groups.filter { !$0.name.lowercased().contains("argon") }
     }
 
     private func formatTokens(_ count: Int) -> String {

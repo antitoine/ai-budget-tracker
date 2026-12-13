@@ -213,6 +213,9 @@ public struct BudgetSummary: Codable {
     /// Sanitize cached values before displaying them in the app or WidgetKit.
     public func applying(config: AppConfig) -> BudgetSummary {
         var result = self
+        if result.monthName == "Enterprise Budget" {
+            result.monthName = "API Budget"
+        }
         result.services = config.activeServices.map { service in
             guard let usage = services.first(where: { $0.service == service }) else {
                 return ServiceUsage(service: service, budgetLimit: config.budgetFor(service: service),
@@ -222,6 +225,9 @@ public struct BudgetSummary: Codable {
             }
             var updated = usage
             updated.budgetLimit = config.budgetFor(service: usage.service)
+            if updated.orgBadge == "🏢 Enterprise" {
+                updated.orgBadge = "⚡ API"
+            }
             // A change of billing mode requires a fresh reading, not stale amounts.
             if usage.isQuotaMode == config.isEnterprise(service: usage.service) {
                 updated = ServiceUsage(service: usage.service, budgetLimit: updated.budgetLimit,

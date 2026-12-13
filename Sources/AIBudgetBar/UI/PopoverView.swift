@@ -204,6 +204,11 @@ public struct PopoverView: View {
         }
         .frame(width: 360)
         .background(VisualEffectView(material: .popover, blendingMode: .behindWindow))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+        )
     }
 }
 

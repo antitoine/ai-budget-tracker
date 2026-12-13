@@ -77,4 +77,60 @@ final class ServiceConfigurationTests: XCTestCase {
         XCTAssertEqual(filtered.services.map(\.service), [.codex])
         XCTAssertEqual(filtered.services.first?.quotaPrimaryText, "Unavailable")
     }
+
+    func testPopoverPanelFramePositionsBelowMenuBarAndClampsHorizontally() {
+        let panelSize = NSSize(width: 360, height: 460)
+        let visibleFrame = NSRect(x: 0, y: 0, width: 1440, height: 870)
+
+        let standardFrame = AppDelegate.popoverPanelFrame(
+            buttonScreenRect: NSRect(x: 900, y: 870, width: 90, height: 24),
+            statusWindowFrame: NSRect(x: 900, y: 870, width: 90, height: 24),
+            visibleFrame: visibleFrame,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(standardFrame.maxY, visibleFrame.maxY - 6)
+        XCTAssertEqual(standardFrame.midX, 945)
+
+        let notchedFrame = AppDelegate.popoverPanelFrame(
+            buttonScreenRect: NSRect(x: 900, y: 866, width: 90, height: 22),
+            statusWindowFrame: NSRect(x: 900, y: 860, width: 90, height: 32),
+            visibleFrame: visibleFrame,
+            panelSize: panelSize
+        )
+        XCTAssertEqual(notchedFrame.maxY, 860 - 6)
+
+        let autoHiddenFrame = AppDelegate.popoverPanelFrame(
+            buttonScreenRect: NSRect(x: 900, y: 875, width: 90, height: 24),
+            statusWindowFrame: NSRect(x: 900, y: 875, width: 90, height: 24),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            panelSize: panelSize
+        )
+        XCTAssertEqual(autoHiddenFrame.maxY, 875 - 6)
+
+        let rightEdgeFrame = AppDelegate.popoverPanelFrame(
+            buttonScreenRect: NSRect(x: 1380, y: 870, width: 50, height: 24),
+            statusWindowFrame: NSRect(x: 1380, y: 870, width: 50, height: 24),
+            visibleFrame: visibleFrame,
+            panelSize: panelSize
+        )
+        XCTAssertLessThanOrEqual(rightEdgeFrame.maxX, visibleFrame.maxX - 8)
+    }
+
+    func testCursorDisplayNameIsGrokBuild() {
+        XCTAssertEqual(AIService.cursor.displayName, "Grok Build (Cursor)")
+        XCTAssertEqual(AIService.cursor.rawValue, "cursor")
+    }
+
+    func testLegacyEnterpriseLabelsNormalizeToAPI() {
+        let config = AppConfig()
+        let cached = BudgetSummary(
+            monthName: "Enterprise Budget",
+            services: [
+                ServiceUsage(service: .cursor, cost: 12, orgBadge: "🏢 Enterprise")
+            ]
+        )
+        let normalized = cached.applying(config: config)
+        XCTAssertEqual(normalized.monthName, "API Budget")
+        XCTAssertEqual(normalized.services.first(where: { $0.service == .cursor })?.orgBadge, "⚡ API")
+    }
 }

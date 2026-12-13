@@ -88,18 +88,28 @@ public final class BudgetManager: ObservableObject {
         let (cursorRes, antigravityRes, claudeRes, codexUsage) = await (cursorAsync, antigravityAsync, claudeAsync, codexAsync)
         guard config == cfg else { return }
 
-        // Cursor's export can be slow or fail transiently: keep the last good value.
+        // Cursor's export can be slow or fail transiently: keep the last good value from the current cycle.
         let previousCursor = summary.services.first { $0.service == .cursor }
+        let cursorCycleStart = BillingCycle.period(resetDay: cfg.cursorBillingResetDay).start
         var cursorCost = cursorRes.cost
         var cursorStatus = cursorRes.statusText
         var cursorDaily = cursorRes.dailyCosts
         var cursorRequests = cursorRes.requestCount
-        if cfg.isEnabled(service: .cursor), cursorRes.isError, let prev = previousCursor, prev.cost > 0 {
+        if cfg.isEnabled(service: .cursor),
+           cursorRes.isError,
+           let prev = previousCursor,
+           prev.cost > 0,
+           prev.lastUpdated >= cursorCycleStart {
             cursorCost = prev.cost
             cursorRequests = prev.requestCount
             cursorDaily = Dictionary(uniqueKeysWithValues: summary.dailyHistory.map { ($0.dateString, $0.cursorCost) })
             let f = DateFormatter()
-            f.dateFormat = "HH:mm"
+            if Calendar.current.isDateInToday(prev.lastUpdated) {
+                f.dateFormat = "HH:mm"
+            } else {
+                f.locale = Locale(identifier: "en_US")
+                f.dateFormat = "MMM d"
+            }
             cursorStatus = "\(cursorRes.statusText) • as of \(f.string(from: prev.lastUpdated))"
         }
 
@@ -116,7 +126,7 @@ public final class BudgetManager: ObservableObject {
             statusDetails: cursorIsEnt ? BillingCycle.resetLabel(resetDay: cfg.cursorBillingResetDay) : "Rolling quota • Auto",
             isConfigured: cursorRes.isConfigured,
             isOrgManaged: cursorIsEnt,
-            orgBadge: cursorIsEnt ? "🏢 Enterprise" : "👤 Plan",
+            orgBadge: cursorIsEnt ? "⚡ API" : "👤 Plan",
             isQuotaMode: !cursorIsEnt,
             quotaPrimaryText: !cursorIsEnt ? String(format: "%.0f%% remaining", cursorRemaining) : nil,
             quotaSecondaryText: !cursorIsEnt ? "Available quota" : nil,
@@ -140,7 +150,7 @@ public final class BudgetManager: ObservableObject {
             statusDetails: agyIsEnt ? BillingCycle.resetLabel(resetDay: cfg.antigravityBillingResetDay) : "Real-time quotas (Weekly & 5h)",
             isConfigured: antigravityRes.isConfigured,
             isOrgManaged: agyIsEnt,
-            orgBadge: agyIsEnt ? "🏢 Enterprise" : "👤 Plan",
+            orgBadge: agyIsEnt ? "⚡ API" : "👤 Plan",
             isQuotaMode: !agyIsEnt,
             quotaPrimaryText: !agyIsEnt ? (antigravityRes.quotaPrimaryText ?? String(format: "%.0f%% remaining", agyRemainingPct)) : nil,
             quotaSecondaryText: !agyIsEnt ? (antigravityRes.quotaSecondaryText ?? "Available quota") : nil,
@@ -163,7 +173,7 @@ public final class BudgetManager: ObservableObject {
             statusDetails: claudeIsEnt ? BillingCycle.resetLabel(resetDay: cfg.claudeBillingResetDay) : "Rolling quota • Auto",
             isConfigured: claudeRes.isConfigured,
             isOrgManaged: claudeIsEnt,
-            orgBadge: claudeIsEnt ? "🏢 Enterprise" : "👤 Plan",
+            orgBadge: claudeIsEnt ? "⚡ API" : "👤 Plan",
             isQuotaMode: !claudeIsEnt,
             quotaPrimaryText: !claudeIsEnt ? "100% remaining" : nil,
             quotaSecondaryText: !claudeIsEnt ? "Available quota" : nil,
@@ -187,7 +197,7 @@ public final class BudgetManager: ObservableObject {
         let newSummary = BudgetSummary(
             totalCost: enterpriseTotalCost,
             totalBudget: cfg.totalBudget,
-            monthName: "Enterprise Budget",
+            monthName: "API Budget",
             services: allServices,
             dailyHistory: dailyPoints,
             lastRefreshed: Date()

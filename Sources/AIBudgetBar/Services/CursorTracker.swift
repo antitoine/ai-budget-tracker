@@ -20,6 +20,18 @@ public final class CursorTracker {
     /// The export endpoint is slow (≈40 s observed), so use a generous timeout.
     private static let exportTimeout: TimeInterval = 120
 
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
     public func fetchUsage(config: AppConfig) async -> CursorResult {
         guard config.isEnabled(service: .cursor) else {
             return CursorResult(cost: 0, requestCount: 0, requestLimit: nil, dailyCosts: [:],
@@ -38,6 +50,10 @@ public final class CursorTracker {
     }
 
     private func fetchViaCsvExport(config: AppConfig, token: String) async -> CursorResult {
+        if Self.isJWTExpired(token) {
+            return errorResult("Cursor cookie expired")
+        }
+
         let teamId = extractTeamId(from: token) ?? config.cursorTeamId
         let cycle = BillingCycle.period(resetDay: config.cursorBillingResetDay)
 
@@ -62,15 +78,16 @@ public final class CursorTracker {
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            if status == 401 || status == 403 {
-                return errorResult("Cursor cookie expired (\(status))")
+            let (data, response) = try await URLSession.shared.data(for: request, delegate: NoRedirectDelegate())
+            let http = response as? HTTPURLResponse
+            let status = http?.statusCode ?? -1
+            let contentType = http?.value(forHTTPHeaderField: "Content-Type")
+            let csvText = String(data: data, encoding: .utf8)
+
+            if let responseError = Self.classifyResponse(statusCode: status, contentType: contentType, body: csvText) {
+                return errorResult(responseError)
             }
-            guard (200...299).contains(status), let csvText = String(data: data, encoding: .utf8) else {
-                return errorResult("Cursor export unavailable (\(status))")
-            }
-            guard let parsed = Self.sumCosts(csv: csvText) else {
+            guard let csvText, let parsed = Self.sumCosts(csv: csvText) else {
                 return errorResult("Unexpected CSV format")
             }
 
@@ -90,16 +107,44 @@ public final class CursorTracker {
         }
     }
 
+    static func classifyResponse(statusCode: Int, contentType: String?, body: String?) -> String? {
+        if statusCode == 401 || statusCode == 403 {
+            return "Cursor cookie expired (\(statusCode))"
+        }
+        if (300...399).contains(statusCode) {
+            return "Cursor cookie expired"
+        }
+        guard (200...299).contains(statusCode) else {
+            return "Cursor export unavailable (\(statusCode))"
+        }
+        if let contentType, contentType.lowercased().contains("text/html") {
+            return "Cursor cookie expired"
+        }
+        guard let body else {
+            return "Cursor export unavailable (\(statusCode))"
+        }
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.hasPrefix("<!") || trimmed.hasPrefix("<html") {
+            return "Cursor cookie expired"
+        }
+        return nil
+    }
+
     // MARK: - CSV
 
     /// Sums the "Cost" column ("-" / "Free" count as 0) and groups costs per local day.
     static func sumCosts(csv: String) -> (total: Double, count: Int, daily: [String: Double])? {
-        let rows = parseCSV(csv)
-        guard let header = rows.first,
-              let costIdx = header.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "Cost" }) else {
+        let cleanCsv = csv.hasPrefix("\u{FEFF}") ? String(csv.dropFirst()) : csv
+        let rows = parseCSV(cleanCsv)
+        guard let header = rows.first else { return nil }
+
+        let normalizedHeader = header.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let costIdx = normalizedHeader.firstIndex(of: "cost")
+            ?? normalizedHeader.firstIndex(where: { ["cost (usd)", "cost ($)", "total cost", "on-demand cost"].contains($0) })
+        guard let costIdx else {
             return nil
         }
-        let dateIdx = header.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "Date" })
+        let dateIdx = normalizedHeader.firstIndex(of: "date") ?? normalizedHeader.firstIndex(of: "timestamp")
 
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -114,12 +159,15 @@ public final class CursorTracker {
         for row in rows.dropFirst() where row.count > costIdx {
             if row.count == 1 && row[0].isEmpty { continue }
             count += 1
-            let raw = row[costIdx].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "$", with: "")
+            let raw = row[costIdx]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "$", with: "")
+                .replacingOccurrences(of: ",", with: "")
             guard let value = Double(raw) else { continue }
             total += value
 
             if let dateIdx, row.count > dateIdx {
-                let ds = row[dateIdx].trimmingCharacters(in: .whitespaces)
+                let ds = row[dateIdx].trimmingCharacters(in: .whitespacesAndNewlines)
                 if let d = iso.date(from: ds) ?? isoNoFrac.date(from: ds) {
                     daily[dayKey.string(from: d), default: 0] += value
                 }
@@ -178,16 +226,45 @@ public final class CursorTracker {
 
     // MARK: - Helpers
 
-    private func extractTeamId(from token: String) -> String? {
+    static func jwtPayload(from token: String) -> [String: Any]? {
         let decoded = token.removingPercentEncoding ?? token
-        let parts = decoded.components(separatedBy: ".")
+        let jwtPart: String
+        if let separatorRange = decoded.range(of: "::", options: .backwards) {
+            jwtPart = String(decoded[separatorRange.upperBound...])
+        } else {
+            jwtPart = decoded
+        }
+        let parts = jwtPart.components(separatedBy: ".")
         guard parts.count >= 2 else { return nil }
         var base64 = parts[1]
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         while base64.count % 4 != 0 { base64.append("=") }
         guard let data = Data(base64Encoded: base64),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return json
+    }
+
+    static func isJWTExpired(_ token: String, now: Date = Date()) -> Bool {
+        guard let json = jwtPayload(from: token) else { return false }
+        let exp: Double?
+        if let d = json["exp"] as? Double {
+            exp = d
+        } else if let i = json["exp"] as? Int {
+            exp = Double(i)
+        } else if let n = json["exp"] as? NSNumber {
+            exp = n.doubleValue
+        } else {
+            exp = nil
+        }
+        guard let exp else { return false }
+        return now.timeIntervalSince1970 >= exp
+    }
+
+    private func extractTeamId(from token: String) -> String? {
+        guard let json = Self.jwtPayload(from: token),
               let targeting = json["cursorTargeting"] as? [String: Any],
               let tid = targeting["teamId"] else {
             return nil

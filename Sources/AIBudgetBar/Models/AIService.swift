@@ -13,7 +13,7 @@ public enum AIService: String, CaseIterable, Identifiable, Codable {
 
     public var displayName: String {
         switch self {
-        case .cursor: return "Cursor"
+        case .cursor: return "Grok Build (Cursor)"
         case .antigravity: return "Antigravity"
         case .claude: return "Claude"
         case .codex: return "Codex"
@@ -22,7 +22,7 @@ public enum AIService: String, CaseIterable, Identifiable, Codable {
 
     public var subtitle: String {
         switch self {
-        case .cursor: return "Cursor IDE & Agent"
+        case .cursor: return "Grok Build (Cursor) IDE & Agent"
         case .antigravity: return "Google Antigravity"
         case .claude: return "Anthropic API & Claude"
         case .codex: return "OpenAI Codex"

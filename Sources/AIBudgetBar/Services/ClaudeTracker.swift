@@ -26,7 +26,7 @@ public final class ClaudeTracker {
                                 isConfigured: false, isOrgManaged: false, orgBadge: nil, isError: false)
         }
         let isEnt = config.isEnterprise(service: .claude)
-        let badge = isEnt ? "🏢 Enterprise" : "👤 Personal"
+        let badge = isEnt ? "⚡ API" : "👤 Personal"
 
         // 1. Try web session cookie if provided (100% automatic via claude.ai)
         let rawCookie = config.claudeSessionCookie.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -100,7 +100,7 @@ public final class ClaudeTracker {
         request.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
 
         let isEnt = config.isEnterprise(service: .claude)
-        let badge = isEnt ? "🏢 Enterprise" : "👤 Personal"
+        let badge = isEnt ? "⚡ API" : "👤 Personal"
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -260,7 +260,7 @@ public final class ClaudeTracker {
                 statusText: "Admin API • \(formatCurrency(apiCost, symbol: config.currency))",
                 isConfigured: true,
                 isOrgManaged: isEnt,
-                orgBadge: isEnt ? "🏢 Enterprise" : "👤 Personal",
+                orgBadge: isEnt ? "⚡ API" : "👤 Personal",
                 isError: false
             )
         } catch {

@@ -14,7 +14,7 @@ public final class CodexTracker {
                 service: .codex, cost: max(0, spend ?? 0), budgetLimit: config.budgetFor(service: .codex),
                 statusText: spend == nil ? "Enter your cycle spend in Preferences" : "Manually entered cycle spend",
                 statusDetails: BillingCycle.resetLabel(resetDay: config.codexBillingResetDay),
-                isConfigured: spend != nil, isOrgManaged: true, orgBadge: "🏢 Enterprise"
+                isConfigured: spend != nil, isOrgManaged: true, orgBadge: "⚡ API"
             )
         }
 

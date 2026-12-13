@@ -2,10 +2,19 @@ import Cocoa
 import SwiftUI
 import Combine
 
+private final class MenuBarPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private var popover: NSPopover!
+    private var popoverPanel: MenuBarPanel?
+    private var popoverHostingController: NSHostingController<PopoverView>!
+    private var globalEventMonitor: Any?
+    private var localEventMonitor: Any?
+    private var workspaceObserver: NSObjectProtocol?
     private var preferencesWindow: NSWindow?
     private var manager: BudgetManager!
     public var sidebarWidget: SidebarWidgetController!
@@ -32,11 +41,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             button.action = #selector(togglePopover(_:))
         }
 
-        // Setup Popover
-        popover = NSPopover()
-        popover.contentSize = NSSize(width: 360, height: 460)
-        popover.behavior = .transient
-        popover.contentViewController = NSHostingController(
+        // Setup Menu Bar Panel Hosting Controller
+        popoverHostingController = NSHostingController(
             rootView: PopoverView(manager: manager, onOpenPreferences: { [weak self] in
                 self?.openPreferences()
             })
@@ -161,19 +167,143 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "AI Budget")?.withSymbolConfiguration(config)
     }
 
+    nonisolated static func popoverPanelFrame(
+        buttonScreenRect: NSRect,
+        statusWindowFrame: NSRect,
+        visibleFrame: NSRect,
+        panelSize: NSSize,
+        verticalGap: CGFloat = 6,
+        edgeMargin: CGFloat = 8
+    ) -> NSRect {
+        let menuBarBottomY = min(buttonScreenRect.minY, statusWindowFrame.minY, visibleFrame.maxY)
+        let desiredX = buttonScreenRect.midX - (panelSize.width / 2.0)
+        let minX = visibleFrame.minX + edgeMargin
+        let maxX = max(minX, visibleFrame.maxX - panelSize.width - edgeMargin)
+        let x = min(max(desiredX, minX), maxX)
+        let desiredY = menuBarBottomY - verticalGap - panelSize.height
+        let y = max(visibleFrame.minY + edgeMargin, desiredY)
+        return NSRect(x: round(x), y: round(y), width: panelSize.width, height: panelSize.height)
+    }
+
     @objc private func togglePopover(_ sender: AnyObject?) {
         guard let button = statusItem.button else { return }
 
-        if popover.isShown {
-            popover.performClose(sender)
+        if popoverPanel?.isVisible == true {
+            closePopover()
         } else {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            showPopover(from: button)
+        }
+    }
+
+    private func showPopover(from button: NSStatusBarButton) {
+        let panel: MenuBarPanel
+        if let existing = popoverPanel {
+            panel = existing
+        } else {
+            let created = MenuBarPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 360, height: 460),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            created.level = .popUpMenu
+            created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = true
+            created.isMovable = false
+            created.hidesOnDeactivate = false
+            created.contentViewController = popoverHostingController
+            popoverPanel = created
+            panel = created
+        }
+
+        popoverHostingController.view.layoutSubtreeIfNeeded()
+        let fitting = popoverHostingController.view.fittingSize
+        let panelSize = NSSize(width: 360, height: max(300, fitting.height))
+
+        if let buttonWindow = button.window,
+           let screen = buttonWindow.screen ?? NSScreen.main {
+            let buttonInWindow = button.convert(button.bounds, to: nil)
+            let buttonScreenRect = buttonWindow.convertToScreen(buttonInWindow)
+            let frame = Self.popoverPanelFrame(
+                buttonScreenRect: buttonScreenRect,
+                statusWindowFrame: buttonWindow.frame,
+                visibleFrame: screen.visibleFrame,
+                panelSize: panelSize
+            )
+            panel.setFrame(frame, display: true)
+        } else if let screen = NSScreen.main {
+            let vf = screen.visibleFrame
+            let x = round(vf.maxX - panelSize.width - 8)
+            let y = round(vf.maxY - 6 - panelSize.height)
+            panel.setFrame(NSRect(x: x, y: y, width: panelSize.width, height: panelSize.height), display: true)
+        }
+
+        panel.makeKeyAndOrderFront(nil)
+        panel.invalidateShadow()
+        installDismissMonitors()
+    }
+
+    private func closePopover() {
+        popoverPanel?.orderOut(nil)
+        removeDismissMonitors()
+    }
+
+    private func installDismissMonitors() {
+        removeDismissMonitors()
+
+        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.closePopover()
+            }
+        }
+
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            if event.type == .keyDown {
+                if event.keyCode == 53 {
+                    self?.closePopover()
+                    return nil
+                }
+                return event
+            }
+            if event.window !== self?.popoverPanel && event.window !== self?.statusItem.button?.window {
+                self?.closePopover()
+            }
+            return event
+        }
+
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                Task { @MainActor [weak self] in
+                    self?.closePopover()
+                }
+            }
+        }
+    }
+
+    private func removeDismissMonitors() {
+        if let monitor = globalEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalEventMonitor = nil
+        }
+        if let monitor = localEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            localEventMonitor = nil
+        }
+        if let observer = workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            workspaceObserver = nil
         }
     }
 
     public func openPreferences() {
-        popover.performClose(nil)
+        closePopover()
 
         if let existing = preferencesWindow {
             existing.makeKeyAndOrderFront(nil)

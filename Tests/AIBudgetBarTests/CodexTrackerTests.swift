@@ -102,6 +102,7 @@ final class CodexTrackerTests: XCTestCase {
         XCTAssertEqual(manual.cost, 42)
         XCTAssertTrue(manual.isConfigured)
         XCTAssertFalse(manual.isQuotaMode)
+        XCTAssertEqual(manual.orgBadge, "⚡ API")
         config.setEnabled(false, for: .codex)
         let disabled = await CodexTracker().fetchUsage(config: config)
         XCTAssertEqual(disabled.cost, 0)
