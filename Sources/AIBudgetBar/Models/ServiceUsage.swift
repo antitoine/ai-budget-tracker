@@ -5,21 +5,27 @@ public struct QuotaGroup: Identifiable, Codable {
     public var name: String
     public var weeklyRemaining: Double?
     public var weeklyResetText: String?
+    public var weeklyResetAt: Date?
     public var fiveHourRemaining: Double?
     public var fiveHourResetText: String?
+    public var fiveHourResetAt: Date?
 
     public init(
         name: String,
         weeklyRemaining: Double? = nil,
         weeklyResetText: String? = nil,
+        weeklyResetAt: Date? = nil,
         fiveHourRemaining: Double? = nil,
-        fiveHourResetText: String? = nil
+        fiveHourResetText: String? = nil,
+        fiveHourResetAt: Date? = nil
     ) {
         self.name = name
         self.weeklyRemaining = weeklyRemaining
         self.weeklyResetText = weeklyResetText
+        self.weeklyResetAt = weeklyResetAt
         self.fiveHourRemaining = fiveHourRemaining
         self.fiveHourResetText = fiveHourResetText
+        self.fiveHourResetAt = fiveHourResetAt
     }
 }
 

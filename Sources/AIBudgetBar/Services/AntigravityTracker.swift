@@ -16,6 +16,31 @@ public final class AntigravityTracker {
         public let dailyCosts: [String: Double] // YYYY-MM-DD -> Cost
         public let statusText: String
         public let isConfigured: Bool
+        public let isCachedQuota: Bool
+    }
+
+    struct LanguageServerCandidate: Equatable {
+        let pid: String
+        let csrfToken: String
+        let hintPorts: [Int]
+        let isAntigravity: Bool
+    }
+
+    private final class LocalhostTLSDelegate: NSObject, URLSessionDelegate {
+        func urlSession(
+            _ session: URLSession,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            let space = challenge.protectionSpace
+            if space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+               (space.host == "127.0.0.1" || space.host == "localhost"),
+               let trust = space.serverTrust {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+            } else {
+                completionHandler(.performDefaultHandling, nil)
+            }
+        }
     }
 
     private static var quotaCacheURL: URL {
@@ -27,13 +52,20 @@ public final class AntigravityTracker {
             return AntigravityResult(cost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
                                      conversationCount: 0, rollingQuotaUsedPercent: 0, quotaGroups: [],
                                      quotaPrimaryText: nil, quotaSecondaryText: nil, dailyCosts: [:],
-                                     statusText: "Disabled", isConfigured: false)
+                                     statusText: "Disabled", isConfigured: false, isCachedQuota: false)
         }
         // 1. Always try to fetch live real quotas from the running Antigravity language_server
-        let liveGroups = (await fetchLiveQuotaGroups() ?? Self.loadCachedQuotaGroups() ?? [])
+        let fetchedLiveGroups = await fetchLiveQuotaGroups()?
             .filter { !$0.name.lowercased().contains("argon") }
-        if !liveGroups.isEmpty {
-            Self.saveCachedQuotaGroups(liveGroups)
+        let liveGroups: [QuotaGroup]
+        let isCachedQuota: Bool
+        if let fetchedLiveGroups, !fetchedLiveGroups.isEmpty {
+            liveGroups = fetchedLiveGroups
+            isCachedQuota = false
+            Self.saveCachedQuotaGroups(fetchedLiveGroups)
+        } else {
+            liveGroups = Self.refreshCachedQuotaGroups(Self.loadCachedQuotaGroups() ?? [])
+            isCachedQuota = !liveGroups.isEmpty
         }
 
         let brainURL: URL
@@ -154,7 +186,8 @@ public final class AntigravityTracker {
                 quotaSecondaryText: summary.secondaryText,
                 dailyCosts: [:],
                 statusText: summary.statusText,
-                isConfigured: true
+                isConfigured: true,
+                isCachedQuota: isCachedQuota
             )
         }
 
@@ -178,78 +211,222 @@ public final class AntigravityTracker {
             quotaSecondaryText: nil,
             dailyCosts: isEnt ? dailyCosts : [:],
             statusText: status,
-            isConfigured: true
+            isConfigured: true,
+            isCachedQuota: isCachedQuota
         )
     }
 
-    // MARK: - Live Antigravity Language Server Quota Fetcher
+    // MARK: - Live Antigravity Quota Fetcher (`agy usage --json` + Language Server fallback)
+    static func agyCandidatePaths(
+        homeDirectory: URL = AppConfig.realHomeDirectory,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        var candidates: [String] = []
+        if let override = environment["ANTIGRAVITY_CLI_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            candidates.append(override)
+        }
+        candidates.append(homeDirectory.appendingPathComponent(".local/bin/agy").path)
+        candidates.append(homeDirectory.appendingPathComponent(".antigravity/antigravity/bin/agy").path)
+        candidates.append("/opt/homebrew/bin/agy")
+        candidates.append("/usr/local/bin/agy")
+        candidates.append("/Applications/Antigravity.app/Contents/Resources/app/bin/agy")
+        if let pathEnv = environment["PATH"] {
+            for dir in pathEnv.split(separator: ":") where !dir.isEmpty {
+                candidates.append(URL(fileURLWithPath: String(dir)).appendingPathComponent("agy").path)
+            }
+        }
+        var unique: [String] = []
+        for path in candidates where !unique.contains(path) {
+            unique.append(path)
+        }
+        return unique
+    }
+
+    static func resolveAgyCLIPath(
+        candidates: [String]? = nil,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> String? {
+        let paths = candidates ?? agyCandidatePaths()
+        return paths.first { isExecutable($0) }
+    }
+
     private func fetchLiveQuotaGroups() async -> [QuotaGroup]? {
-        guard let serverInfo = findRunningLanguageServer() else {
+        if let cliGroups = await fetchViaAgyCLI(), !cliGroups.isEmpty {
+            return cliGroups
+        }
+        return await fetchViaLanguageServer()
+    }
+
+    private func fetchViaAgyCLI() async -> [QuotaGroup]? {
+        guard let agyPath = Self.resolveAgyCLIPath() else {
             return nil
         }
 
-        for port in serverInfo.ports {
-            guard let url = URL(string: "http://127.0.0.1:\(port)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary") else {
-                continue
-            }
+        let homePath = AppConfig.realHomeDirectory.path
+        return await Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: agyPath)
+            proc.arguments = ["usage", "--json"]
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = homePath
+            proc.environment = env
 
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.timeoutInterval = 2.0
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
-            request.setValue(serverInfo.csrfToken, forHTTPHeaderField: "x-codeium-csrf-token")
-            request.httpBody = Data("{}".utf8)
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+
+            let timeoutWork = DispatchWorkItem {
+                if proc.isRunning {
+                    proc.terminate()
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10.0, execute: timeoutWork)
+            defer { timeoutWork.cancel() }
 
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let httpResp = response as? HTTPURLResponse, httpResp.statusCode == 200 else {
-                    continue
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0, !data.isEmpty else {
+                    return nil
                 }
-                if let groups = Self.parseQuotaSummaryJSON(data) {
-                    return groups
-                }
+                return Self.parseQuotaSummaryJSON(data)
             } catch {
-                continue
+                return nil
+            }
+        }.value
+    }
+
+    private func fetchViaLanguageServer() async -> [QuotaGroup]? {
+        let servers = findRunningLanguageServers()
+        guard !servers.isEmpty else {
+            return nil
+        }
+
+        let session = URLSession(configuration: .ephemeral, delegate: LocalhostTLSDelegate(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        for serverInfo in servers {
+            for port in serverInfo.ports {
+                for scheme in ["http", "https"] {
+                    guard let url = URL(string: "\(scheme)://127.0.0.1:\(port)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary") else {
+                        continue
+                    }
+
+                    var request = URLRequest(url: url)
+                    request.httpMethod = "POST"
+                    request.timeoutInterval = 2.0
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
+                    request.setValue(serverInfo.csrfToken, forHTTPHeaderField: "x-codeium-csrf-token")
+                    request.httpBody = Data("{}".utf8)
+
+                    do {
+                        let (data, response) = try await session.data(for: request)
+                        guard let httpResp = response as? HTTPURLResponse, httpResp.statusCode == 200 else {
+                            continue
+                        }
+                        if let groups = Self.parseQuotaSummaryJSON(data) {
+                            return groups
+                        }
+                    } catch {
+                        continue
+                    }
+                }
             }
         }
         return nil
     }
 
-    private func findRunningLanguageServer() -> (csrfToken: String, ports: [Int])? {
-        let psOut = runCommand("/bin/ps", arguments: ["aux"])
-        for line in psOut.components(separatedBy: "\n") {
-            guard line.contains("language_server"), line.contains("--csrf_token") else { continue }
-            let parts = line.split(whereSeparator: { $0.isWhitespace })
-            guard parts.count > 1 else { continue }
-            let pid = String(parts[1])
+    private func findRunningLanguageServers() -> [(csrfToken: String, ports: [Int])] {
+        // Pass -Aww so macOS ps does not truncate long command lines to 80 columns when stdout has no TTY.
+        let psOut = runCommand("/bin/ps", arguments: ["-Aww", "-o", "pid=,command="])
+        let candidates = Self.parseLanguageServerCandidates(psOutput: psOut)
 
-            // Extract csrf_token
-            guard let range = line.range(of: "--csrf_token\\s+([a-fA-F0-9-]+)", options: .regularExpression) else {
+        var servers: [(csrfToken: String, ports: [Int])] = []
+        for candidate in candidates {
+            let lsofOut = runCommand("/usr/sbin/lsof", arguments: ["-nP", "-a", "-p", candidate.pid, "-iTCP", "-sTCP:LISTEN"])
+            let lsofPorts = Self.parseListeningPorts(lsofOutput: lsofOut)
+            var mergedPorts: [Int] = []
+            for port in candidate.hintPorts + lsofPorts where !mergedPorts.contains(port) {
+                mergedPorts.append(port)
+            }
+            if !mergedPorts.isEmpty {
+                servers.append((candidate.csrfToken, mergedPorts))
+            }
+        }
+        return servers
+    }
+
+    static func parseLanguageServerCandidates(psOutput: String) -> [LanguageServerCandidate] {
+        var candidates: [LanguageServerCandidate] = []
+        for rawLine in psOutput.components(separatedBy: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, line.contains("language_server"), line.contains("--csrf_token") else {
                 continue
             }
-            let matchStr = String(line[range])
-            let csrf = matchStr.replacingOccurrences(of: "--csrf_token", with: "").trimmingCharacters(in: .whitespaces)
 
-            // Find listening TCP ports for this PID
-            let lsofOut = runCommand("/usr/sbin/lsof", arguments: ["-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN"])
-            var ports: [Int] = []
-            for lsofLine in lsofOut.components(separatedBy: "\n") {
-                if let portRange = lsofLine.range(of: "127\\.0\\.0\\.1:(\\d+)", options: .regularExpression) {
-                    let hostPort = String(lsofLine[portRange])
-                    if let portStr = hostPort.components(separatedBy: ":").last, let port = Int(portStr) {
-                        if !ports.contains(port) {
-                            ports.append(port)
-                        }
-                    }
+            let parts = line.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
+            guard let firstPart = parts.first else { continue }
+            let pid = String(firstPart)
+            guard !pid.isEmpty, pid.allSatisfy(\.isNumber) else { continue }
+
+            guard let csrf = firstCapture(in: line, pattern: #"--csrf_token(?:=|\s+)([^\s"']+)"#), !csrf.isEmpty else {
+                continue
+            }
+
+            var hintPorts: [Int] = []
+            for portPattern in [#"--http_server_port(?:=|\s+)(\d+)"#, #"--https_server_port(?:=|\s+)(\d+)"#] {
+                if let portStr = firstCapture(in: line, pattern: portPattern),
+                   let port = Int(portStr),
+                   port > 0,
+                   !hintPorts.contains(port) {
+                    hintPorts.append(port)
                 }
             }
 
-            if !csrf.isEmpty && !ports.isEmpty {
-                return (csrf, ports)
+            let isAntigravity = line.lowercased().contains("antigravity")
+            candidates.append(LanguageServerCandidate(
+                pid: pid,
+                csrfToken: csrf,
+                hintPorts: hintPorts,
+                isAntigravity: isAntigravity
+            ))
+        }
+
+        // Prioritize Antigravity's own language_server before other Codeium-based servers.
+        return candidates.enumerated().sorted { lhs, rhs in
+            if lhs.element.isAntigravity != rhs.element.isAntigravity {
+                return lhs.element.isAntigravity
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    static func parseListeningPorts(lsofOutput: String) -> [Int] {
+        var ports: [Int] = []
+        for lsofLine in lsofOutput.components(separatedBy: "\n") {
+            guard lsofLine.localizedCaseInsensitiveContains("LISTEN") else { continue }
+            if let portStr = firstCapture(in: lsofLine, pattern: #"(?:127\.0\.0\.1|\[::1\]|\*|localhost):(\d+)"#),
+               let port = Int(portStr),
+               port > 0,
+               !ports.contains(port) {
+                ports.append(port)
             }
         }
-        return nil
+        return ports
+    }
+
+    private static func firstCapture(in text: String, pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, range: nsRange),
+              match.numberOfRanges > 1,
+              let captureRange = Range(match.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[captureRange])
     }
 
     static func summarizeQuotaGroups(_ groups: [QuotaGroup]) -> (primaryText: String, secondaryText: String, statusText: String, usedPercent: Double) {
@@ -282,16 +459,58 @@ public final class AntigravityTracker {
         return (primaryText, secondaryText, statusText, usedPercent)
     }
 
-    static func parseQuotaSummaryJSON(_ data: Data) -> [QuotaGroup]? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let response = root["response"] as? [String: Any],
-              let rawGroups = response["groups"] as? [[String: Any]] else {
+    static func refreshCachedQuotaGroups(_ groups: [QuotaGroup], now: Date = Date()) -> [QuotaGroup] {
+        groups
+            .filter { !$0.name.lowercased().contains("argon") }
+            .map { group in
+                var updated = group
+                updated.weeklyResetText = group.weeklyResetAt.flatMap { formatResetTime(until: $0, now: now) }
+                updated.fiveHourResetText = group.fiveHourResetAt.flatMap { formatResetTime(until: $0, now: now) }
+                return updated
+            }
+    }
+
+    static func parseQuotaSummaryJSON(_ data: Data, now: Date = Date()) -> [QuotaGroup]? {
+        let parsedObject: Any?
+        if let direct = try? JSONSerialization.jsonObject(with: data) {
+            parsedObject = direct
+        } else if let start = data.firstIndex(of: 0x7B),
+                  let end = data.lastIndex(of: 0x7D),
+                  start <= end {
+            parsedObject = try? JSONSerialization.jsonObject(with: Data(data[start...end]))
+        } else {
+            parsedObject = nil
+        }
+        guard let root = parsedObject as? [String: Any] else {
+            return nil
+        }
+
+        let rawGroups: [[String: Any]]?
+        if let command = root["command"] as? [String: Any],
+           let commandData = command["data"] as? [String: Any],
+           let cliGroups = commandData["groups"] as? [[String: Any]] {
+            rawGroups = cliGroups
+        } else if let dataObj = root["data"] as? [String: Any],
+                  let dataGroups = dataObj["groups"] as? [[String: Any]] {
+            rawGroups = dataGroups
+        } else if let response = root["response"] as? [String: Any],
+                  let nested = response["groups"] as? [[String: Any]] {
+            rawGroups = nested
+        } else if let topLevel = root["groups"] as? [[String: Any]] {
+            rawGroups = topLevel
+        } else {
+            rawGroups = nil
+        }
+        guard let rawGroups else {
             return nil
         }
 
         var result: [QuotaGroup] = []
         for g in rawGroups {
-            let rawName = (g["displayName"] as? String) ?? "Models"
+            let rawName = (g["displayName"] as? String)
+                ?? (g["display_name"] as? String)
+                ?? (g["name"] as? String)
+                ?? "Models"
             if rawName.lowercased().contains("argon") {
                 continue
             }
@@ -307,22 +526,36 @@ public final class AntigravityTracker {
             let buckets = (g["buckets"] as? [[String: Any]]) ?? []
             var weeklyPct: Double? = nil
             var weeklyReset: String? = nil
+            var weeklyResetAt: Date? = nil
             var fiveHourPct: Double? = nil
             var fiveHourReset: String? = nil
+            var fiveHourResetAt: Date? = nil
 
             for b in buckets {
-                let window = (b["window"] as? String) ?? ""
-                let frac = (b["remainingFraction"] as? Double) ?? Double((b["remainingFraction"] as? Int) ?? 0)
-                let pct = (frac * 100.0).rounded()
-                let resetTimeStr = b["resetTime"] as? String
-                let resetCountdown = formatResetTime(resetTimeStr)
+                let window = ((b["window"] as? String) ?? "").lowercased()
+                let bucketId = ((b["bucketId"] as? String)
+                    ?? (b["bucket_id"] as? String)
+                    ?? (b["id"] as? String)
+                    ?? "").lowercased()
+                let bucketDisplayName = ((b["displayName"] as? String)
+                    ?? (b["display_name"] as? String)
+                    ?? (b["name"] as? String)
+                    ?? "").lowercased()
+                let fracNumber = (b["remainingFraction"] as? NSNumber) ?? (b["remaining_fraction"] as? NSNumber)
+                let frac = fracNumber?.doubleValue ?? 0.0
+                let pct = max(0.0, min(100.0, (frac * 100.0).rounded()))
+                let resetTimeString = (b["resetTime"] as? String) ?? (b["reset_time"] as? String)
+                let resetDate = parseISODate(resetTimeString)
+                let resetCountdown = resetDate.flatMap { formatResetTime(until: $0, now: now) }
 
-                if window == "weekly" {
+                if window == "weekly" || window == "7d" || bucketId.contains("weekly") || bucketDisplayName.contains("weekly") {
                     weeklyPct = pct
                     weeklyReset = resetCountdown
-                } else if window == "5h" {
+                    weeklyResetAt = resetDate
+                } else if window == "5h" || window == "five_hour" || bucketId.contains("5h") || bucketDisplayName.contains("5h") || bucketDisplayName.contains("five hour") {
                     fiveHourPct = pct
                     fiveHourReset = resetCountdown
+                    fiveHourResetAt = resetDate
                 }
             }
 
@@ -330,26 +563,28 @@ public final class AntigravityTracker {
                 name: cleanName,
                 weeklyRemaining: weeklyPct,
                 weeklyResetText: weeklyReset,
+                weeklyResetAt: weeklyResetAt,
                 fiveHourRemaining: fiveHourPct,
-                fiveHourResetText: fiveHourReset
+                fiveHourResetText: fiveHourReset,
+                fiveHourResetAt: fiveHourResetAt
             ))
         }
 
         return result.isEmpty ? nil : result
     }
 
-    private static func formatResetTime(_ isoString: String?) -> String? {
-        guard let isoString = isoString else { return nil }
+    private static func parseISODate(_ isoString: String?) -> Date? {
+        guard let isoString else { return nil }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let fallback = ISO8601DateFormatter()
         fallback.formatOptions = [.withInternetDateTime]
+        return iso.date(from: isoString) ?? fallback.date(from: isoString)
+    }
 
-        guard let resetDate = iso.date(from: isoString) ?? fallback.date(from: isoString) else {
-            return nil
-        }
-
-        let diff = max(0, Int(resetDate.timeIntervalSinceNow))
+    private static func formatResetTime(until resetDate: Date, now: Date = Date()) -> String? {
+        let diff = Int(resetDate.timeIntervalSince(now))
+        guard diff > 0 else { return nil }
         let days = diff / 86400
         let hours = (diff % 86400) / 3600
         let minutes = (diff % 3600) / 60

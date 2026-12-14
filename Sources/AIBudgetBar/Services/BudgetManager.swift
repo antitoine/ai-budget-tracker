@@ -147,7 +147,9 @@ public final class BudgetManager: ObservableObject {
             cacheReadTokens: antigravityRes.cacheReadTokens,
             requestCount: antigravityRes.conversationCount,
             statusText: antigravityRes.statusText,
-            statusDetails: agyIsEnt ? BillingCycle.resetLabel(resetDay: cfg.antigravityBillingResetDay) : "Real-time quotas (Weekly & 5h)",
+            statusDetails: agyIsEnt
+                ? BillingCycle.resetLabel(resetDay: cfg.antigravityBillingResetDay)
+                : (antigravityRes.isCachedQuota ? "Cached quotas (Antigravity offline)" : "Real-time quotas (Weekly & 5h)"),
             isConfigured: antigravityRes.isConfigured,
             isOrgManaged: agyIsEnt,
             orgBadge: agyIsEnt ? "⚡ API" : "👤 Plan",
